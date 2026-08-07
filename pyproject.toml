@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "serving-llm"
+version = "0.1.0"
+description = "serving-llm — from-scratch CPU + single-GPU inference engine with paged KV cache, continuous batching, radix prefix cache, and an OpenAI-compatible server."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Narasimha Saladi" }]
+keywords = ["llm", "inference", "cpu", "pytorch", "paged-attention", "radix-cache", "speculative-decoding"]
+
+dependencies = [
+    "torch>=2.4",
+    "safetensors>=0.4",
+    "tokenizers>=0.15",
+    "huggingface_hub>=0.20",
+    "jinja2>=3.1",
+    "pydantic>=2.6",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "httpx>=0.27",
+    "prompt-toolkit>=3.0",
+    "pyzmq>=25",
+    "numpy>=1.26",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "transformers>=4.42",  # parity oracle for test_parity.py only
+    "openai>=1.30",  # test_server.py cross-client compat gate
+    "ruff>=0.4",
+]
+bench = [
+    "matplotlib>=3.8",
+    "pandas>=2.2",
+]
+
+[project.scripts]
+serving-llm = "serving_llm.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["serving_llm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "integration: requires a downloaded model (skipped if absent)",
+    "slow: long-running benchmarks (skipped in CI fast path)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
