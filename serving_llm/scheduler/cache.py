@@ -111,18 +111,7 @@ class CacheManager:
         """Pop `needed_pages` page-base indices from free_slots, evicting from
         the radix tree if necessary. Returns page-base indices (one per page).
 
-        FIFO: pop from the front, append to the back (in `_free`). This matches
-        mini-sglang's ordering and avoids a latent dangling-page bug in
-        `cache_req`: when the radix tree already holds the full prefix being
-        inserted (full-hit), `cache_req` frees the redundant tail page but does
-        NOT splice the tree's page into `page_table`, so `page_table[pos]`
-        dangles at the freed slot. Under LIFO the freed slot is immediately
-        re-popped for the same req's next decode position, overwriting the KV
-        for `pos` with KV for `pos+1` (attention reads the wrong key). Under
-        FIFO the freed slot goes to the back and the next allocation pops a
-        different page from the front, so the dangled slot's KV stays intact
-        until the req is done with it. The tree's page (correct KV) remains
-        referenced by the radix node and is used by later matching reqs."""
+        FIFO: pop from the front, append to the back (in `_free`)."""
         free_pages = len(self.free_slots)
         if needed_pages > free_pages:
             deficit = (needed_pages - free_pages) * self.page_size
@@ -183,6 +172,10 @@ class CacheManager:
         # [old_handle.cached_len, cached_len): allocated by this req but now
         # also in the tree (cached by another req) — free to avoid double-ownership.
         self._free(page_indices[old_handle.cached_len : cached_len])
+        if not finished and cached_len > old_handle.cached_len:
+            # Concurrent prefills can compute the same prefix independently.
+            # Redirect the live row before those duplicate slots are reused.
+            page_indices[:cached_len] = new_handle.get_matched_indices()[:cached_len]
         if finished:
             # Unaligned trailing tokens that couldn't form a full page.
             self._free(page_indices[new_handle.cached_len :])

@@ -11,8 +11,8 @@ GQA is handled by repeat_interleave-ing kv_heads up to q_heads before SDPA.
 Causal masking is enabled for prefill (q_len <= k_len with bottom-right alignment).
 For decode (q_len == 1) no mask is needed — every query position attends to all keys.
 
-P2 scope: correctness first, performance later. Per-request loop is O(batch_size),
-which is fine at batch_size <= 16. P8 will revisit (block-diagonal batched SDPA).
+Uniform CUDA batches use a single SDPA call; CPU and ragged batches keep
+the per-request reference path.
 """
 from __future__ import annotations
 
@@ -67,6 +67,31 @@ class CpuSdpaBackend(BaseAttnBackend):
         self.kv_cache.store_kv(k, v, batch.out_loc, layer_id)
 
         metadata: CpuSdpaMetadata = batch.attn_metadata
+        if q.is_cuda and len(set(metadata.k_seq_lens)) == len(set(metadata.q_seq_lens)) == 1:
+            bs = len(metadata.q_seq_lens)
+            q_len, k_len = metadata.q_seq_lens[0], metadata.k_seq_lens[0]
+            if q_len == 1:
+                # Fold each group of query heads into SDPA's query axis.
+                # Every query sees the same keys, so no KV expansion or mask.
+                if k_len > 1:
+                    idx = metadata.kv_indices
+                    k = self.kv_cache.k_storage(layer_id).index_select(0, idx)
+                    v = self.kv_cache.v_storage(layer_id).index_select(0, idx)
+                q = q.reshape(bs, self.num_kv_heads, self.group_size, self.head_dim)
+                k = k.view(bs, k_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
+                v = v.view(bs, k_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
+                return F.scaled_dot_product_attention(q, k, v).reshape(bs, -1)
+            if q_len == k_len:
+                # Fresh prefill already has K/V in order; don't gather them back.
+                q = q.view(bs, q_len, self.num_qo_heads, self.head_dim).transpose(1, 2)
+                k = k.view(bs, k_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
+                v = v.view(bs, k_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
+                if self.group_size > 1:
+                    k = k.repeat_interleave(self.group_size, dim=1)
+                    v = v.repeat_interleave(self.group_size, dim=1)
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+                return out.transpose(1, 2).reshape(bs * q_len, -1)
+
         out = torch.empty((q.shape[0], self.num_qo_heads, self.head_dim), dtype=q.dtype, device=q.device)
 
         # 2) Per-request attention. We could batch with a block-diagonal mask, but

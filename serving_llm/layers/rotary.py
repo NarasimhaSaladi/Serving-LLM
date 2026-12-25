@@ -76,7 +76,9 @@ class RotaryEmbedding(StateLessOP):
 
         q_rot = query * cos + _rotate_half(query) * sin
         k_rot = key * cos + _rotate_half(key) * sin
-        return q_rot, k_rot
+        # The FP32 trig cache promotes both products. Restore the projection
+        # dtype before index_copy_ into the KV pool and attention with V.
+        return q_rot.to(query.dtype), k_rot.to(key.dtype)
 
 
 def _get_rope(

@@ -44,12 +44,14 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Dict, List
+from typing import TYPE_CHECKING, Callable, Dict, List
 
 import torch
 
 from serving_llm.core import Batch, Req
-from serving_llm.engine.sample import BatchSamplingArgs
+
+if TYPE_CHECKING:
+    from serving_llm.engine.sample import BatchSamplingArgs
 
 from .decode import DecodeManager
 from .prefill import ChunkedReq, PrefillManager

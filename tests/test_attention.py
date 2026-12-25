@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -181,3 +182,40 @@ def test_attention_gqa_expansion():
     out = backend.forward(q, k, v, layer_id=0, batch=batch).view(seq_len, num_q, head_dim)
     expected = _naive_attention(q, k, v, is_causal=True)
     assert torch.allclose(out, expected, atol=1e-5), f"max diff: {(out - expected).abs().max()}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA SDPA path")
+@pytest.mark.parametrize("lengths", [(3, 3), (3, 5)])
+def test_cuda_batched_gqa_then_paged_decode(lengths):
+    from serving_llm.core import Batch
+
+    torch.manual_seed(17)
+    ctx, backend = _setup_engine_ctx(16, 8, 2, 32)
+    ctx.kv_cache = backend.kv_cache = MHAKVCache(
+        2, 1, 32, 16, 1, torch.float32, torch.device("cuda")
+    )
+    slots = torch.randperm(16, device="cuda")
+    count = sum(lengths)
+    q = torch.randn(count + 2, 8, 32, device="cuda")
+    k = torch.randn(count + 2, 2, 32, device="cuda")
+    v = torch.randn_like(k)
+    for decode in (False, True):
+        batch = Batch([], "decode" if decode else "prefill")
+        new = slice(count, count + 2) if decode else slice(None, count)
+        batch.out_loc = slots[new]
+        q_lens = [1, 1] if decode else list(lengths)
+        k_lens = [n + int(decode) for n in lengths]
+        indices = torch.arange(count, device="cuda").split(lengths)
+        if decode:
+            indices = [torch.cat((idx, idx.new_tensor([count + i]))) for i, idx in enumerate(indices)]
+        batch.attn_metadata = CpuSdpaMetadata(
+            q_lens, k_lens, slots[torch.cat(indices)],
+            [0, q_lens[0], sum(q_lens)], [0, k_lens[0], sum(k_lens)],
+            torch.empty(0), decode,
+        )
+        actual = backend.forward(q[new], k[new], v[new], 0, batch)
+        expected = torch.cat([
+            _naive_attention(qi.cpu(), k[idx].cpu(), v[idx].cpu(), is_causal=not decode)
+            for qi, idx in zip(q[new].split(q_lens), indices)
+        ])
+        torch.testing.assert_close(actual.cpu(), expected.flatten(1), atol=1e-5, rtol=1e-5)

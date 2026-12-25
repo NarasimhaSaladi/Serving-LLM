@@ -49,7 +49,10 @@ class BaseOP:
                 item = state_dict.pop(key)
                 assert isinstance(item, torch.Tensor)
                 assert param.shape == item.shape, f"Shape mismatch for {key}: {param.shape} vs {item.shape}"
-                assert param.dtype == item.dtype, f"Dtype mismatch for {key}: {param.dtype} vs {item.dtype}"
+                # Floating placeholders use torch's default dtype, whereas
+                # load_weight has already cast the checkpoint to EngineConfig.dtype.
+                if not (param.is_floating_point() and item.is_floating_point()):
+                    assert param.dtype == item.dtype, f"Dtype mismatch for {key}"
                 setattr(self, name, item)
             elif isinstance(param, BaseOP):
                 param.load_state_dict(state_dict, prefix=_concat_prefix(prefix, name), _internal=True)
