@@ -43,6 +43,25 @@ an FP16 speedup. Nor was prefix reuse a consistent win at batch 1. Exact output
 hashes matched across all these workloads at each batch size, including HF;
 that is not general FP16 parity.
 
+### Independent rerun and mixed-length requests
+
+Baseline and final code were rerun twice in alternating order. Median cold
+output tok/s (run 1 / run 2):
+
+|Workload|Baseline|Final|
+|---|---|---|
+|Batch 1, equal length|21.97 / 21.18|25.63 / 25.94|
+|Batch 2, equal length|34.40 / 33.89|50.36 / 50.13|
+|Batch 4, equal length|47.44 / 46.74|93.74 / 93.74|
+|Batch 4, prompts of 24/47/64/101 tokens, 32 output|47.21 / 46.84|64.48 / 63.96|
+
+HF `generate` at batch 4, equal length: 82.55 / 82.35. The batch-1 baseline in
+the first table was not reproduced: the rerun gain is about 20%, not 86%.
+Batch 4 did reproduce. Mixed-length batches gain less (about 37%) because they
+keep per-request SDPA. Output hashes matched before and after on every workload.
+Mixed-length command, run from each checkout root: `& $py benchmarks/ragged.py $model`
+(`ragged.py` is absent from `a1f0230`; pass its absolute path there).
+
 ### Method and profile
 
 `gpu.py` generates fixed distinct token-ID rows with a CPU seed of 42. Engine:
