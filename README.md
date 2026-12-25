@@ -1,203 +1,152 @@
-# serving-llm
+# Serving-LLM
 
-A from-scratch CPU + GPU inference engine in Python/PyTorch.
+A compact LLM inference engine in PyTorch, with continuous batching, a paged KV cache, radix prefix caching and an OpenAI-compatible API. It runs on CPU or a single NVIDIA GPU.
 
-> **Status:** Phase 12 (CLI + chat templates) + single-GPU support. Interactive `serving-llm chat` REPL with streaming output, plus a from-scratch jinja2 chat-template renderer (no `transformers` on the runtime path) with hardcoded Llama3/Qwen/Mistral/Gemma/Llama2 fallbacks. OpenAI-compatible `/v1/chat/completions` with streaming SSE, tool-call detection, ThinkStreamFilter, and true continuous batching across connections (persistent scheduler loop porting mini-sglang's `normal_loop`). Three model families (Llama/Qwen2/Qwen3) validated against `transformers` for exact-match greedy parity. Runs on CPU (default) or a single GPU via `--device cuda` — the compute path is PyTorch ops that dispatch per-tensor-device, so GPU is tensor placement work, not kernel rewriting. CUDA graphs, tensor parallelism, and custom kernels are deferred. MoE + Mistral deferred to a stretch phase.
+- **Correct:** greedy output matches Hugging Face Transformers token for token in the parity tests for Llama, Qwen2.5 and Qwen3 (CPU, FP32).
+- **Measured:** GPU throughput on equal-length batches of 4 doubled from 47 to 94 tokens/s after profiling. [See the results](#performance).
+- **Readable:** plain PyTorch, with no custom CUDA kernels. Transformers is used only for tests and benchmarks.
 
-## What serving-llm is
+The scheduler, KV cache and model structure are ported from [mini-sglang](https://github.com/sgl-project/mini-sglang) and adapted to run on plain PyTorch operators. See [Acknowledgements](#acknowledgements).
 
-serving-llm is a from-scratch LLM inference engine — not a wrapper around `transformers`, `vLLM`, or `llama.cpp`. It implements:
+## Features
 
-- **Dense transformer forward passes** (RMSNorm, RoPE, GQA attention, SwiGLU) in PyTorch.
-- **The serving orchestrator** ported from [mini-sglang](https://github.com/sgl-project/mini-sglang): paged KV cache, continuous batching, chunked prefill, radix prefix cache, overlap scheduling.
-- **An OpenAI-compatible HTTP server** with streaming and tool-call detection, not tool execution.
+| Area | What is included |
+|---|---|
+| Scheduling | Continuous batching, chunked prefill, optional overlap scheduling |
+| Memory | Paged KV cache, radix-tree prefix reuse with eviction |
+| Models | Llama, Qwen2/Qwen2.5 and Qwen3 with grouped-query attention, RoPE and RMSNorm |
+| Sampling | Greedy, temperature, top-k, top-p, min-p, repetition penalty |
+| API | `/v1/chat/completions` with streaming (SSE) and tool-call detection, `/v1/models`, `/health` |
+| Tools | Command line for downloading models, generating text, chatting and serving |
 
-The orchestrator is a port of mini-sglang's teaching reference. Compute uses PyTorch linear algebra, explicit RMSNorm and scaled dot-product attention (SDPA). PyTorch chooses the available attention kernel; there are no custom CUDA or Triton kernels. Speculative decoding, MoE and an MCP runtime are **not implemented**.
+## Performance
 
-## Why
+Qwen3-0.6B, FP32, greedy decoding, on an RTX 3050 Laptop GPU (4 GB). Figures are output tokens per second including prefill, with no reused prefixes. Each is the median of five timed runs.
 
-This engine demonstrates paged memory, batching, scheduling and prefix reuse on CPU and single-GPU systems.
+| Workload | Before | After | Hugging Face `generate` |
+|---|---:|---:|---:|
+| 1 request | 22.0 | **25.6** | 22.1 |
+| 4 requests, equal length | 47.4 | **93.7** | 82.6 |
+| 4 requests, mixed length | 47.2 | **64.5** | not measured |
 
-## Architecture
+Equal-length requests use 64 prompt and 16 output tokens. Mixed-length requests use prompts of 24 to 101 tokens and 32 output tokens. Output was identical before and after the changes on every workload.
 
-```
-Clients (curl, OpenAI python client, CLI)
-                       │
-                       ▼
-           OpenAI-compatible FastAPI HTTP
-                       │
-                       ▼
-                 Scheduler
-       paged KV cache · continuous batching · chunked prefill
-       radix prefix cache · overlap scheduling
-                       │
-                       ▼
-                     Engine
-       model · sampler · KV pool · attention backend
-                       │
-                       ▼
-                  PyTorch ops
-                       │
-                       ▼
-               CPU or single GPU
-```
+**What made the difference**
 
-## Quick start (Phase 2)
+1. **Fewer GPU-to-CPU synchronizations.** Attention slice offsets were stored on the GPU, so every layer waited to read them back. Keeping them on the host cut scalar reads from 10,840 to 88 in a profiled batch.
+2. **Batched attention.** Equal-length requests now share one attention call per layer. During decode, query heads are grouped by KV head, which avoids expanding the KV tensors.
+
+Mixed-length requests gain less because they still run attention one request at a time. These are small-model results on a laptop GPU with short prompts, and they have not been compared with vLLM or SGLang. The [benchmark notes](benchmarks/README.md) have the method, reruns, raw data and exact commands.
+
+## Quick start
+
+Requires Python 3.10 or later. For GPU use, first install a CUDA build of PyTorch from [pytorch.org](https://pytorch.org/get-started/locally/).
 
 ```bash
-# Install (editable, with dev tools for parity tests)
-pip install -e ".[dev]"
+git clone https://github.com/NarasimhaSaladi/Serving-LLM.git
+cd Serving-LLM
+pip install -e .
 
-# Download a small model (TinyLlama ~2.1GB)
-serving-llm download TinyLlama/TinyLlama-1.1B-Chat-v1.0
-
-# List local models
-serving-llm list
-
-# Run the forward pass (P2 demo)
-python -c "
-from serving_llm.engine import Engine, EngineConfig
-import os, torch
-p = os.path.expanduser('~/.cache/huggingface/models_flat/TinyLlama__TinyLlama-1.1B-Chat-v1.0')
-eng = Engine(EngineConfig(model_path=p, dtype=torch.float32))
-out = eng.generate(['Hello'], max_new_tokens=8)
-print(eng.tokenizer.decode(out[0]))
-"
-# -> ', World!' (or ', Hello hello Hello...' — TinyLlama at 1.1B with greedy + no
-#    chat template often loops; semantic correctness arrives with chat templates in P12
-#    and parity is verified against `transformers` in P3).
-
-# Run the tests
-pytest tests/
+serving-llm generate Qwen/Qwen3-0.6B --prompt "The capital of France is" --max-new-tokens 16
 ```
 
-## HTTP server (Phase 11)
+The model downloads on first use. Add `--device cuda` to run on a GPU.
+
+### Serve an OpenAI-compatible API
 
 ```bash
-# Start the OpenAI-compatible server (continuous batching across connections).
-serving-llm serve TinyLlama/TinyLlama-1.1B-Chat-v1.0 --port 8000 --dtype float32
+serving-llm serve Qwen/Qwen3-0.6B --device cuda --port 8000
+```
 
-# Streaming chat completion (curl -N streams SSE chunks).
+```bash
 curl -N http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model":"tinyllama","messages":[{"role":"user","content":"The capital of France is"}],"max_tokens":16,"temperature":0,"stream":true}'
+  -d '{"model": "qwen3", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 32, "stream": true}'
+```
 
-# Non-streaming returns a JSON ChatCompletionResponse.
-curl http://127.0.0.1:8000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"tinyllama","messages":[{"role":"user","content":"Hello"}],"max_tokens":8}'
+The official OpenAI Python client also works:
 
-# Works with the official openai python client (Cursor-compatible).
-python -c "
+```python
 from openai import OpenAI
-c = OpenAI(base_url='http://127.0.0.1:8000/v1', api_key='x')
-r = c.chat.completions.create(model='tinyllama', messages=[{'role':'user','content':'Hi'}], max_tokens=8)
-print(r.choices[0].message.content)
-"
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="unused")
+reply = client.chat.completions.create(
+    model="qwen3",
+    messages=[{"role": "user", "content": "Hello"}],
+    max_tokens=32,
+)
+print(reply.choices[0].message.content)
 ```
 
-The server runs a **persistent scheduler loop** — a faithful port of
-mini-sglang's `normal_loop` + `receive_msg`: block on `queue.get()` when
-idle, `get_nowait()` drain when work is in flight, admit new requests
-mid-generation at the next step boundary. This is true continuous batching
-across connections (not micro-batching): a lone request pays zero
-artificial TTFT delay, and concurrent requests that arrive while work is
-in flight join the running set immediately. `--log-batches` prints the
-running-set size per step for the demo.
+The server has no authentication and binds to `127.0.0.1` by default.
 
-## CLI chat (Phase 12)
+### Other commands
 
 ```bash
-# Interactive multi-turn chat with streaming output.
-serving-llm chat TinyLlama/TinyLlama-1.1B-Chat-v1.0 --system "You are a helpful assistant." --dtype float32
+serving-llm chat Qwen/Qwen3-0.6B   # interactive chat
+serving-llm list                   # downloaded models
+serving-llm --help                 # all commands
 ```
 
-Type a message, press Enter, watch the assistant stream a response token by
-token. `/system <text>` sets the system prompt mid-conversation; `/exit` or
-Ctrl+C quits. The CLI reuses the P11 `Batcher` for generation — the same
-continuous-batching engine the HTTP server uses — so the CLI and the server
-share one generation path.
+## How it works
 
-Chat templating is now **from-scratch** (no `transformers` on the runtime
-path): `serving-llm/tokenizer/chat_template.py` reads `tokenizer_config.json`
-directly, renders the model's `chat_template` with the `jinja2` library
-(with `eos_token`/`bos_token`/`pad_token`/`unk_token` injected + `trim_blocks`
-/`lstrip_blocks` to match `transformers`' output), and falls back to hardcoded
-Llama3/Qwen/Mistral/Gemma/Llama2 templates when a model has no `chat_template`
-or jinja2 fails. The family fallback is dispatched by probing the tokenizer
-vocabulary for marker tokens (`<|start_header_id|>`, `<|im_start|>`, `[INST]`,
-`<start_of_turn>`) — a direct port of IFR-Engine's `chat_template.cpp` dispatch
-logic, which is more robust than `model_type` for fine-tunes and merges.
+```mermaid
+flowchart TD
+    A[HTTP API / CLI / Python] --> B[Scheduler]
+    B <--> C[Radix prefix cache and page allocator]
+    B --> D[Engine: model and sampler]
+    D <--> E[Paged KV cache]
+    D --> F[PyTorch attention on CPU or CUDA]
+    D -->|new tokens| B
+```
 
-## GPU support (single-GPU, Tier 1)
+1. **Admit.** The scheduler looks up each prompt in the radix tree and reuses any cached prefix.
+2. **Prefill.** Remaining prompt tokens are processed within a per-step token budget, so long prompts are split into chunks.
+3. **Decode.** Running requests advance one token per step. New requests can join between steps without waiting for the current batch to finish.
+4. **Reuse.** Completed prefixes stay in the radix tree until their pages are needed.
+
+| Path | Contents |
+|---|---|
+| `serving_llm/scheduler/` | Batching, prefill, decode and page allocation |
+| `serving_llm/kvcache/` | KV storage and the radix prefix cache |
+| `serving_llm/attention/` | Attention backend |
+| `serving_llm/engine/` | Model execution and sampling |
+| `serving_llm/models/`, `serving_llm/layers/` | Model definitions and building blocks |
+| `serving_llm/server/` | OpenAI-compatible HTTP server |
+| `benchmarks/` | GPU benchmarks and raw results |
+
+## Supported models
+
+| Family | Tested with |
+|---|---|
+| Llama | `TinyLlama/TinyLlama-1.1B-Chat-v1.0` |
+| Qwen2 / Qwen2.5 | `Qwen/Qwen2.5-0.5B` |
+| Qwen3 (dense) | `Qwen/Qwen3-0.6B` |
+
+## Tests
 
 ```bash
-# Generate on a single GPU (cuBLAS + PyTorch SDPA).
-serving-llm generate TinyLlama/TinyLlama-1.1B-Chat-v1.0 --prompt "The capital of France is" --max-new-tokens 16 --dtype float16 --device cuda
-
-# Serve on GPU.
-serving-llm serve TinyLlama/TinyLlama-1.1B-Chat-v1.0 --device cuda --dtype float16 --port 8000
-
-# Benchmark on GPU.
-serving-llm bench TinyLlama/TinyLlama-1.1B-Chat-v1.0 --device cuda --dtype float16 --batch-sizes 1,4,16 --max-new-tokens 32
+pip install -e ".[dev]"
+pytest
 ```
 
-`--device` accepts any string `torch.device()` parses: `cpu` (default), `cuda`,
-`cuda:0`, `mps` (experimental, untested). On CUDA, equal-length fresh prefills
-and equal-length decode requests use batched SDPA. Decode groups query heads
-sharing the same KV head without expanding the KV tensors. Ragged batches and
-multi-token partial prefix hits retain the per-request path. Slice bounds stay
-on the CPU to avoid reading CUDA scalars in the attention loop.
+The suite covers Hugging Face parity, scheduling, prefix caching, sampling, the HTTP server and CUDA attention. To run the model-based tests, first use `serving-llm download` on the three models above. On Linux and macOS, set `FORGE_FLAT_DOWNLOAD=1` when downloading so the tests can find them.
 
-See [GPU measurements and reproduction instructions](benchmarks/README.md).
+## Limitations
 
-- `EngineConfig.device` field propagates to the KV pool, page table, token pool,
-  sampler, and attention metadata (all already `self.device`-aware).
-- `load_weight` opens safetensors directly on the target device; `BaseOP.load_state_dict`
-  does `setattr` replacement (not copy-in-place), so the model's weights land on
-  the device with no extra `.to()` needed.
-- `RotaryEmbedding.forward` lazy-migrates the cos/sin cache to `query.device`
-  on first call.
-- The scheduler does one `next_tokens.cpu()` copy per step (no per-token GPU
-  sync), mirroring mini-sglang's one-shot D2H pattern.
+- Single GPU only, with no tensor parallelism.
+- Mixed-length batches use per-request attention.
+- No quantization, speculative decoding, mixture-of-experts or custom GPU kernels.
+- Tool calls are detected and returned, not executed.
 
-**Deferred:** CUDA graphs (decode-batch padding for graph capture/replay —
-the `GraphRunner.pad_batch` we skipped in P6), tensor parallelism / multi-GPU
-(NCCL, head-sharding, `all_reduce` in `RowParallel`), and custom kernels
-(FlashInfer/Triton paged-attention, fused MoE). The `BaseAttnBackend` interface
-is shaped so a CUDA-kernel backend can plug in later without rewriting the
-Engine or models.
+**Next:** batched attention for mixed-length requests, then speculative decoding.
 
-## Roadmap
+## Acknowledgements
 
-| Phase | Status | What |
-|---|---|---|
-| P1 | ✅ | Skeleton, deps, HF download/search |
-| P2 | ✅ | Single-token CPU forward pass (Llama) |
-| P3 | ✅ | Parity vs `transformers` (correctness oracle) |
-| P4 | ✅ | Full sampler (temp/top-k/top-p/min-p/rep-penalty) |
-| P5 | ✅ | Paged KV cache + radix prefix cache |
-| P6 | ✅ | Continuous batching + chunked prefill scheduler |
-| P7 | ✅ | Offline `LLM.generate()` API + throughput benchmark |
-| P8 | ✅ | Multi-threaded CPU compute |
-| P9 | ✅ | Qwen2 + Qwen3 architectures (exact-match parity) |
-| P10 | ✅ | Overlap scheduling (two-thread pipeline) |
-| P11 | ✅ | OpenAI-compatible HTTP server (streaming + tools + continuous batching) |
-| P12 | ✅ | CLI + chat templates (from-scratch jinja2 + hardcoded fallbacks) |
-| P12.5 | ✅ | Single-GPU support (`--device cuda`, PyTorch SDPA dispatch; no CUDA graphs / TP) |
-| P13 | pending | MCP runtime (subprocess stdio, permission rules) |
-| P14 | pending | Speculative decoding + benchmarks + resume docs |
-
-## Supported models (after P9)
-
-| Family | Example | Greedy parity (CPU FP32) |
-|---|---|---|
-| Llama 2/3, TinyLlama | `TinyLlama/TinyLlama-1.1B-Chat-v1.0` | ✅ vs transformers |
-| Qwen2 / Qwen2.5 | `Qwen/Qwen2.5-0.5B` | ✅ vs transformers |
-| Qwen3 | `Qwen/Qwen3-0.6B` | ✅ vs transformers |
-| Mistral | `mistralai/Mistral-7B-Instruct-v0.3` | planned (needs sliding-window mask) |
-| Qwen3 MoE | `Qwen/Qwen3-30B-A3B` | planned (needs unfused MoE backend) |
+- [mini-sglang](https://github.com/sgl-project/mini-sglang): the scheduler, KV cache, radix cache and model structure are ported from this project.
+- IFR-Engine: the fallback chat-template selection is ported from its `chat_template.cpp`.
+- [Hugging Face Transformers](https://github.com/huggingface/transformers): the reference for parity tests.
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE), which includes the mini-sglang copyright notice.

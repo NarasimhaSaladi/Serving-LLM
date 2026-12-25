@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "serving-llm"
 version = "0.1.0"
-description = "serving-llm — from-scratch CPU + single-GPU inference engine with paged KV cache, continuous batching, radix prefix cache, and an OpenAI-compatible server."
+description = "PyTorch LLM inference engine for CPU and single GPU, with paged KV cache, continuous batching, radix prefix cache, and an OpenAI-compatible server."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
