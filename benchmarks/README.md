@@ -6,7 +6,7 @@ for Python 3.10; the larger Python 3.12 environment download was stopped.
 No external GPU or custom kernels. These are local measurements, not service
 latencies or guarantees for other shapes, drivers, power limits or hardware.
 
-**Full test suite:** `cfd0bf7` had 103 passed, 2 failed, 0 skipped.
+**Full test suite:** `d1a85bb` had 103 passed, 2 failed, 0 skipped.
 The CUDA smoke test failed loading FP16; Qwen2.5's structured arithmetic
 prompt produced the expected 13 tokens including EOS 151643, then seven
 unwanted tokens. The snapshot had no generation config and the numeric EOS
@@ -32,7 +32,7 @@ The four workloads were fixed before any result was seen. An earlier engine vers
 HF on some of them; batched mixed-length decode, shared RoPE values and PyTorch's built-in
 RMSNorm were then added. The only benchmark change was a smaller KV pool to fit 4 GB.
 Raw data, including output tokens: [vs_hf.json](vs_hf.json). The JSON records the commit
-checked out at run time: rounds 1-2 ran the same engine code before it was committed as `46eb3d5`.
+checked out at run time: rounds 1-2 ran the same engine code before it was committed as `f5b15e0`.
 
 ```powershell
 & $py -m benchmarks.vs_hf $model models\engine.json --backend engine --runs 3
@@ -84,7 +84,7 @@ the first table was not reproduced: the rerun gain is about 20%, not 86%.
 Batch 4 did reproduce. Mixed-length batches gain less (about 37%) because they
 keep per-request SDPA. Output hashes matched before and after on every workload.
 Mixed-length command, run from each checkout root: `& $py benchmarks/ragged.py $model`
-(`ragged.py` is absent from `a1f0230`; pass its absolute path there).
+(`ragged.py` is absent from `ccd89b4`; pass its absolute path there).
 
 ### Method and profile
 
@@ -101,13 +101,13 @@ no per-layer timing barriers. The reference includes HF generation/streamer
 overheads. This is not an HTTP, concurrent-arrival or long-context test.
 
 The separate PyTorch **host** profile covers one extra warm batch of 4 after
-timing. On `cfd0bf7`, `aten::_local_scalar_dense` was the largest self-time
+timing. On `d1a85bb`, `aten::_local_scalar_dense` was the largest self-time
 entry (490 ms, 10,840 calls): Python slice bounds read device scalars in each
-layer. Keeping bounds as host integers (`5826f08`) cut that to 88 calls;
+layer. Keeping bounds as host integers (`06a634c`) cut that to 88 calls;
 cold batch-4 throughput reached 60.97 tok/s, with a wide 46.21–62.62 range.
 The remaining per-request path issued 1,792 SDPA calls and 3,584
 `repeat_interleave` calls. Uniform batching and grouping query heads by KV
-head (`573aa68`) cut those counts to 448 and zero respectively on this warm
+head (`4d3fc72`) cut those counts to 448 and zero respectively on this warm
 profile. Fresh multi-token prefill still expands KV heads. Ragged requests
 retain per-request SDPA. These are operator counts, not kernel timings.
 
@@ -148,16 +148,16 @@ for repo, revision in [
 $env:HF_HUB_OFFLINE = '1'
 ```
 
-For baseline, use the benchmark-only commit `a1f0230` (unchanged engine and
-tests from `cfd0bf7`) in a separate checkout or worktree. For the offset-only
-ablation use `5826f08`. Reuse the same absolute `$py`, `$flat` and environment;
+For baseline, use the benchmark-only commit `ccd89b4` (unchanged engine and
+tests from `d1a85bb`) in a separate checkout or worktree. For the offset-only
+ablation use `06a634c`. Reuse the same absolute `$py`, `$flat` and environment;
 `python -m` imports from the current checkout first.
 
 ```powershell
 . .\benchmarks\env.ps1
 $py = "$pwd\venv\Scripts\python.exe"
 $model = "$flat\Qwen__Qwen3-0.6B"
-git worktree add --detach .\models\before a1f0230
+git worktree add --detach .\models\before ccd89b4
 Push-Location .\models\before
 & $py -m pytest -q -ra --tb=short
 & $py -m benchmarks.gpu $model rerun-before.json --profile
