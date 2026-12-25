@@ -48,6 +48,8 @@ class RotaryEmbedding(StateLessOP):
         sin = freqs.sin()
         # _ prefix → not part of state_dict (matches BaseOP convention).
         self._cos_sin_cache = torch.cat((cos, sin), dim=-1)
+        # Every layer shares this object and one positions tensor per step.
+        self._step: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
         # mini-sglang asserts head_size in [64, 128, 256, 512] for FlashInfer's
         # benefit; the rotate-half formulation serving-llm uses works for any head_size,
         # so we drop that constraint.
@@ -58,11 +60,24 @@ class RotaryEmbedding(StateLessOP):
         query: torch.Tensor,      # [num_tokens, num_qo_heads, head_dim]
         key: torch.Tensor,        # [num_tokens, num_kv_heads, head_dim]
     ) -> "Tuple[torch.Tensor, torch.Tensor]":
+        if self._step is None or self._step[0] is not positions or self._step[1].device != query.device:
+            self._step = (positions, *self._cos_sin(positions, query.device))
+        _, cos, sin = self._step
+
+        q_rot = query * cos + _rotate_half(query) * sin
+        k_rot = key * cos + _rotate_half(key) * sin
+        # The FP32 trig cache promotes both products. Restore the projection
+        # dtype before index_copy_ into the KV pool and attention with V.
+        return q_rot.to(query.dtype), k_rot.to(key.dtype)
+
+    def _cos_sin(
+        self, positions: torch.Tensor, device: torch.device
+    ) -> "Tuple[torch.Tensor, torch.Tensor]":
         # positions may be on cpu (scheduler builds it there); keep cache on the
         # same device as the query so indexing + arithmetic don't cross devices.
         cache = self._cos_sin_cache
-        if cache.device != query.device:
-            cache = cache.to(query.device)
+        if cache.device != device:
+            cache = cache.to(device)
             self._cos_sin_cache = cache
         cos_sin = cache[positions.to(cache.device)]  # [num_tokens, head_dim]
         # Cache stores cos in the first half and sin in the second half, each
@@ -73,12 +88,7 @@ class RotaryEmbedding(StateLessOP):
         sin_half = cos_sin[..., half:]
         cos = torch.cat([cos_half, cos_half], dim=-1).unsqueeze(1)  # [num_tokens, 1, head_dim]
         sin = torch.cat([sin_half, sin_half], dim=-1).unsqueeze(1)
-
-        q_rot = query * cos + _rotate_half(query) * sin
-        k_rot = key * cos + _rotate_half(key) * sin
-        # The FP32 trig cache promotes both products. Restore the projection
-        # dtype before index_copy_ into the KV pool and attention with V.
-        return q_rot.to(query.dtype), k_rot.to(key.dtype)
+        return cos, sin
 
 
 def _get_rope(

@@ -11,8 +11,8 @@ GQA is handled by repeat_interleave-ing kv_heads up to q_heads before SDPA.
 Causal masking is enabled for prefill (q_len <= k_len with bottom-right alignment).
 For decode (q_len == 1) no mask is needed — every query position attends to all keys.
 
-Uniform CUDA batches use a single SDPA call; CPU and ragged batches keep
-the per-request reference path.
+On CUDA, equal-length batches and all decode batches use a single SDPA call.
+CPU batches and mixed-length prefill keep the per-request reference path.
 """
 from __future__ import annotations
 
@@ -40,6 +40,10 @@ class CpuSdpaMetadata(BaseAttnMetadata):
     cu_k_lens: Sequence[int]
     last_indices: torch.Tensor  # int64 [bs] — index of last q token per request in flat q
     is_decode: bool
+    # Mixed-length CUDA decode only: pool slots padded to the longest request
+    # (flat [bs * max_k_len]) and the mask that hides the padding.
+    padded_indices: torch.Tensor | None = None
+    padding_mask: torch.Tensor | None = None  # bool [bs, 1, 1, max_k_len]
 
     def get_last_indices(self, bs: int) -> torch.Tensor:
         return self.last_indices[:bs]
@@ -67,6 +71,15 @@ class CpuSdpaBackend(BaseAttnBackend):
         self.kv_cache.store_kv(k, v, batch.out_loc, layer_id)
 
         metadata: CpuSdpaMetadata = batch.attn_metadata
+        if metadata.padded_indices is not None:
+            bs, idx = len(metadata.q_seq_lens), metadata.padded_indices
+            q = q.reshape(bs, self.num_kv_heads, self.group_size, self.head_dim)
+            k = self.kv_cache.k_storage(layer_id).index_select(0, idx)
+            v = self.kv_cache.v_storage(layer_id).index_select(0, idx)
+            k = k.view(bs, -1, self.num_kv_heads, self.head_dim).transpose(1, 2)
+            v = v.view(bs, -1, self.num_kv_heads, self.head_dim).transpose(1, 2)
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=metadata.padding_mask)
+            return out.reshape(bs, -1)
         if q.is_cuda and len(set(metadata.k_seq_lens)) == len(set(metadata.q_seq_lens)) == 1:
             bs = len(metadata.q_seq_lens)
             q_len, k_len = metadata.q_seq_lens[0], metadata.k_seq_lens[0]

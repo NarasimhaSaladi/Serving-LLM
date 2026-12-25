@@ -219,3 +219,42 @@ def test_cuda_batched_gqa_then_paged_decode(lengths):
             for qi, idx in zip(q[new].split(q_lens), indices)
         ])
         torch.testing.assert_close(actual.cpu(), expected.flatten(1), atol=1e-5, rtol=1e-5)
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA SDPA path")
+def test_cuda_mixed_length_decode_matches_per_request_and_ignores_padding():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from serving_llm.core import Batch
+    from serving_llm.engine.engine import Engine
+
+    torch.manual_seed(17)
+    ctx, backend = _setup_engine_ctx(16, 8, 2, 32)
+    pool = ctx.kv_cache = backend.kv_cache = MHAKVCache(
+        2, 1, 32, 16, 1, torch.float32, torch.device("cuda")
+    )
+    # Slot 0 stays unwritten, and unused page-table entries point at it.
+    pool._kv_buffer.fill_(float("nan"))
+    lengths = [2, 5, 7]
+    slots = (torch.randperm(15, device="cuda") + 1)[: sum(lengths)].split(lengths)
+    pages = torch.zeros(3, 8, dtype=torch.int32, device="cuda")
+    for row, idx in enumerate(slots):
+        pages[row, : len(idx)] = idx
+        pool.k_storage(0)[idx] = torch.randn(len(idx), 2, 32, device="cuda")
+        pool.v_storage(0)[idx] = torch.randn(len(idx), 2, 32, device="cuda")
+
+    batch = Batch([], "decode")
+    batch.padded_reqs = [
+        SimpleNamespace(table_idx=i, extend_len=1, device_len=n) for i, n in enumerate(lengths)
+    ]
+    batch.out_loc = torch.stack([idx[-1] for idx in slots])
+    engine = SimpleNamespace(device=torch.device("cuda"), page_table=pages)
+    Engine._build_attn_metadata(engine, batch, "decode")
+    assert batch.attn_metadata.padded_indices is not None
+
+    q = torch.randn(3, 8, 32, device="cuda")
+    k, v = torch.randn(2, 3, 2, 32, device="cuda")
+    actual = backend.forward(q, k, v, 0, batch)
+    batch.attn_metadata = replace(batch.attn_metadata, padded_indices=None, padding_mask=None)
+    expected = backend.forward(q, k, v, 0, batch)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)

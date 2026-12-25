@@ -1,7 +1,7 @@
 """RMSNorm — from-scratch torch (no flashinfer).
 
-We use a hand-rolled RMSNorm rather than torch.nn.functional.rms_norm so the
-formula is explicit and easy to verify against the reference implementation:
+torch.nn.functional.rms_norm computes x / sqrt(mean(x^2) + eps) in one call,
+which cuts per-token Python dispatch. The weight is applied afterwards:
   y = x / sqrt(mean(x^2) + eps) * weight
 
 RMSNormFused adds the residual in the same op (matches minisgl's fused_add_rmsnorm
@@ -10,6 +10,7 @@ semantics used by LlamaDecoderLayer).
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 
 from .base import BaseOP
 
@@ -22,17 +23,13 @@ class RMSNorm(BaseOP):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Compute in fp32 for numerical stability, then cast back.
         orig_dtype = x.dtype
-        x_f = x.float()
-        var = x_f.pow(2).mean(-1, keepdim=True)
-        x_f = x_f * torch.rsqrt(var + self.eps)
+        x_f = F.rms_norm(x.float(), self.weight.shape, eps=self.eps)
         return (x_f.to(orig_dtype) * self.weight)
 
     def forward_inplace(self, x: torch.Tensor) -> None:
         # Used by AttentionLayer for q_norm/k_norm — operates on a [..., head_dim] view.
         orig_dtype = x.dtype
-        x_f = x.float()
-        var = x_f.pow(2).mean(-1, keepdim=True)
-        x_f = x_f * torch.rsqrt(var + self.eps)
+        x_f = F.rms_norm(x.float(), self.weight.shape, eps=self.eps)
         x.copy_(x_f.to(orig_dtype) * self.weight)
 
 
@@ -56,7 +53,5 @@ class RMSNormFused(BaseOP):
 
     def _rmsnorm(self, x: torch.Tensor) -> torch.Tensor:
         orig_dtype = x.dtype
-        x_f = x.float()
-        var = x_f.pow(2).mean(-1, keepdim=True)
-        x_f = x_f * torch.rsqrt(var + self.eps)
+        x_f = F.rms_norm(x.float(), self.weight.shape, eps=self.eps)
         return x_f.to(orig_dtype) * self.weight

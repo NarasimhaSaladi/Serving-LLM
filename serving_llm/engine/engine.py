@@ -220,6 +220,16 @@ class Engine:
             [end - 1 for end in cu_q[1:]], dtype=torch.int64, device=self.device
         )
 
+        padded_indices = padding_mask = None
+        if phase == "decode" and self.device.type == "cuda" and len(set(k_seq_lens)) > 1:
+            rows = self.page_table[[req.table_idx for req in reqs], : max(k_seq_lens)]
+            lens = torch.tensor(k_seq_lens, device=self.device).unsqueeze(1)
+            valid = torch.arange(rows.shape[1], device=self.device) < lens
+            # Pad with the request's own first slot: unwritten slots may hold NaN,
+            # which would survive a zero attention weight.
+            padded_indices = torch.where(valid, rows, rows[:, :1]).to(torch.int64).view(-1)
+            padding_mask = valid[:, None, None, :]
+
         batch.attn_metadata = CpuSdpaMetadata(
             q_seq_lens=q_seq_lens,
             k_seq_lens=k_seq_lens,
@@ -228,6 +238,8 @@ class Engine:
             cu_k_lens=cu_k,
             last_indices=last_indices,
             is_decode=(phase == "decode"),
+            padded_indices=padded_indices,
+            padding_mask=padding_mask,
         )
 
     # ------------------------------------------------------------------
