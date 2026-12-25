@@ -12,7 +12,7 @@ from tokenizers import Tokenizer
 
 
 class ForgeTokenizer:
-    def __init__(self, tokenizer: Tokenizer, *, eos_token_id: int | None = None, pad_token_id: int | None = None):
+    def __init__(self, tokenizer: Tokenizer, *, eos_token_id: int | list[int] | None = None, pad_token_id: int | None = None):
         self._tok = tokenizer
         self._eos = eos_token_id
         self._pad = pad_token_id
@@ -30,8 +30,9 @@ class ForgeTokenizer:
             raise FileNotFoundError(f"No tokenizer.json in {p}")
         tok = Tokenizer.from_file(str(tok_file))
         eos = None
-        # generation_config.json or tokenizer_config.json carries eos_token_id.
-        for cfg in ("generation_config.json", "tokenizer_config.json"):
+        # Some snapshots only name the EOS token in tokenizer_config; the
+        # numeric ID used by generate then comes from the model config.
+        for cfg in ("generation_config.json", "tokenizer_config.json", "config.json"):
             cfg_path = p / cfg
             if cfg_path.exists():
                 import json
@@ -48,7 +49,7 @@ class ForgeTokenizer:
         return self._tok.decode(ids, skip_special_tokens=skip_special_tokens)
 
     @property
-    def eos_token_id(self) -> int | None:
+    def eos_token_id(self) -> int | list[int] | None:
         return self._eos
 
     @property

@@ -75,7 +75,8 @@ class Scheduler:
             self.cache_manager, self.decode_manager, engine.token_pool
         )
         self.prefill_budget = config.max_extend_tokens
-        self.eos_token_id = engine.tokenizer.eos_token_id
+        eos = engine.tokenizer.eos_token_id
+        self.eos_token_ids = eos if isinstance(eos, list) else [eos]
         self.outputs: Dict[int, List[int]] = {}
         # Reqs that finished in the previous _process_last_data call. In overlap
         # mode, an in-flight forward may produce a stale token for a req that
@@ -277,8 +278,8 @@ class Scheduler:
             req.append_host(torch.tensor([tok_id], dtype=torch.int64))
 
             finished = not req.can_decode
-            if not req.sampling_params.ignore_eos and self.eos_token_id is not None:
-                finished |= tok_id == self.eos_token_id
+            if not req.sampling_params.ignore_eos:
+                finished |= tok_id in self.eos_token_ids
 
             if finished:
                 self.decode_manager.remove_req(req)
