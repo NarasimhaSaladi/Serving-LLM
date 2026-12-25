@@ -17,15 +17,15 @@ returns the decoded token ids per prompt.
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace as dc_replace
+from itertools import accumulate
 from typing import List, Sequence
 
 import torch
 
 from serving_llm.attention import create_attention_backend
 from serving_llm.attention.cpu_sdpa import CpuSdpaMetadata
-from serving_llm.core import Batch, Context, Req, SamplingParams, reset_global_ctx, set_global_ctx
+from serving_llm.core import Batch, Context, SamplingParams, reset_global_ctx, set_global_ctx
 from serving_llm.distributed.info import get_tp_info
 from serving_llm.env import ENV
 from serving_llm.kvcache import create_kvcache_pool
@@ -212,15 +212,13 @@ class Engine:
             kv_idx_parts.append(self.page_table[req.table_idx, : req.device_len].to(torch.int64))
         kv_indices = torch.cat(kv_idx_parts)
 
-        cu_q = torch.zeros(len(reqs) + 1, dtype=torch.int64, device=self.device)
-        for i, q in enumerate(q_seq_lens):
-            cu_q[i + 1] = cu_q[i] + q
-        cu_k = torch.zeros(len(reqs) + 1, dtype=torch.int64, device=self.device)
-        for i, k in enumerate(k_seq_lens):
-            cu_k[i + 1] = cu_k[i] + k
-
-        # Last q token index per request (for the lm_head).
-        last_indices = (cu_q[1:] - 1).clamp(min=0)
+        # Python slices consume host integers. CUDA scalar bounds would synchronize
+        # the stream repeatedly for every request in every attention layer.
+        cu_q = list(accumulate(q_seq_lens, initial=0))
+        cu_k = list(accumulate(k_seq_lens, initial=0))
+        last_indices = torch.tensor(
+            [end - 1 for end in cu_q[1:]], dtype=torch.int64, device=self.device
+        )
 
         batch.attn_metadata = CpuSdpaMetadata(
             q_seq_lens=q_seq_lens,

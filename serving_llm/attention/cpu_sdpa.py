@@ -16,8 +16,8 @@ which is fine at batch_size <= 16. P8 will revisit (block-diagonal batched SDPA)
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import List
+from dataclasses import dataclass
+from typing import List, Sequence
 
 import torch
 import torch.nn.functional as F
@@ -36,8 +36,8 @@ class CpuSdpaMetadata(BaseAttnMetadata):
     # For request i, the slice [cu_k_lens[i] : cu_k_lens[i+1]] are the pool slot
     # indices for that request's K/V (positions 0..k_seq_lens[i]-1 in the sequence).
     kv_indices: torch.Tensor  # int64
-    cu_q_lens: torch.Tensor    # int64 [bs+1]
-    cu_k_lens: torch.Tensor    # int64 [bs+1]
+    cu_q_lens: Sequence[int]
+    cu_k_lens: Sequence[int]
     last_indices: torch.Tensor  # int64 [bs] — index of last q token per request in flat q
     is_decode: bool
 
