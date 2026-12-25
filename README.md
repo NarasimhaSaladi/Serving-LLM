@@ -1,6 +1,23 @@
+<div align="center">
+
 # Serving-LLM
 
-A compact LLM inference engine in PyTorch, with continuous batching, a paged KV cache, radix prefix caching and an OpenAI-compatible API. It runs on CPU or a single NVIDIA GPU.
+**A compact LLM inference engine in PyTorch, with an OpenAI-compatible API.**
+
+Continuous batching, a paged KV cache and radix prefix caching, on CPU or a single NVIDIA GPU.
+
+![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.4+-EE4C2C?logo=pytorch&logoColor=white)
+![CUDA](https://img.shields.io/badge/CUDA-single_GPU-76B900?logo=nvidia&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-OpenAI_compatible-009688?logo=fastapi&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-111_passing-2EA44F)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+[Performance](#performance) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Models](#supported-models) · [Tests](#tests) · [Limitations](#limitations)
+
+<img src="docs/vs-hf.svg" width="760" alt="Bar chart of output tokens per second. Serving-LLM is 1.5 to 1.6 times as fast as Hugging Face static batching on four workloads">
+
+</div>
 
 - **Correct:** greedy output matches Hugging Face Transformers token for token in the parity tests for Llama, Qwen2.5 and Qwen3 (CPU, FP32).
 - **Measured:** 1.6x the throughput of Hugging Face `generate` with static batching on a 16-request queue, with identical output. [See the results](#performance).
@@ -105,12 +122,21 @@ serving-llm --help                 # all commands
 
 ```mermaid
 flowchart TD
-    A[HTTP API / CLI / Python] --> B[Scheduler]
-    B <--> C[Radix prefix cache and page allocator]
-    B --> D[Engine: model and sampler]
-    D <--> E[Paged KV cache]
-    D --> F[PyTorch attention on CPU or CUDA]
+    A["HTTP API · CLI · Python"] --> B["Scheduler<br/>continuous batching, chunked prefill"]
+    B <--> C["Radix prefix cache<br/>and page allocator"]
+    B --> D["Engine<br/>model and sampler"]
+    D <--> E["Paged KV cache"]
+    D --> F["PyTorch attention<br/>CPU or CUDA"]
     D -->|new tokens| B
+
+    classDef io fill:#1f3a5f,color:#e6f1ff,stroke:#58a6ff
+    classDef sched fill:#4a2a10,color:#ffe8d6,stroke:#f0883e
+    classDef mem fill:#33235c,color:#efe6ff,stroke:#a371f7
+    classDef gpu fill:#173d24,color:#dcffe4,stroke:#3fb950
+    class A io
+    class B sched
+    class C,E mem
+    class D,F gpu
 ```
 
 1. **Admit.** The scheduler looks up each prompt in the radix tree and reuses any cached prefix.

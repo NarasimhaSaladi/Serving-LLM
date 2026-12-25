@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 360" role="img" aria-label="Bar chart: Serving-LLM is 1.5 to 1.6 times as fast as Hugging Face static batching on four workloads" font-family="Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="860" height="360" rx="14" fill="#0d1117" stroke="#30363d"/>
+<text x="28" y="38" fill="#f0f6fc" font-size="20" font-weight="600">Output tokens per second, higher is better</text>
+<text x="28" y="61" fill="#9da7b3" font-size="13">Qwen3-0.6B, FP32, RTX 3050 Laptop 4 GB, at most 4 requests at once, median of 12 runs</text>
+<rect x="28" y="76" width="12" height="12" rx="3" fill="#6e7681"/><text x="46" y="87" fill="#c9d1d9" font-size="13">HF static batching</text>
+<rect x="218" y="76" width="12" height="12" rx="3" fill="#f0883e"/><text x="236" y="87" fill="#c9d1d9" font-size="13">Serving-LLM</text>
+<text x="28" y="133" fill="#c9d1d9" font-size="14">16 queued requests</text>
+<rect x="250" y="110" width="165.4" height="17" rx="4" fill="#6e7681"/><text x="423.4" y="123" fill="#f0f6fc" font-size="13">48.1</text>
+<rect x="250" y="131" width="267.5" height="17" rx="4" fill="#f0883e"/><text x="525.5" y="144" fill="#f0f6fc" font-size="13">77.8</text>
+<text x="832" y="134" text-anchor="end" fill="#7ee787" font-size="17" font-weight="600">1.6x</text>
+<text x="28" y="195" fill="#c9d1d9" font-size="14">4 mixed-length requests</text>
+<rect x="250" y="172" width="209.6" height="17" rx="4" fill="#6e7681"/><text x="467.6" y="185" fill="#f0f6fc" font-size="13">60.9</text>
+<rect x="250" y="193" width="319.0" height="17" rx="4" fill="#f0883e"/><text x="577.0" y="206" fill="#f0f6fc" font-size="13">92.7</text>
+<text x="832" y="196" text-anchor="end" fill="#7ee787" font-size="17" font-weight="600">1.5x</text>
+<text x="28" y="257" fill="#c9d1d9" font-size="14">4 equal-length requests</text>
+<rect x="250" y="234" width="244.3" height="17" rx="4" fill="#6e7681"/><text x="502.3" y="247" fill="#f0f6fc" font-size="13">71.0</text>
+<rect x="250" y="255" width="390.4" height="17" rx="4" fill="#f0883e"/><text x="648.4" y="268" fill="#f0f6fc" font-size="13">113.5</text>
+<text x="832" y="258" text-anchor="end" fill="#7ee787" font-size="17" font-weight="600">1.6x</text>
+<text x="28" y="319" fill="#c9d1d9" font-size="14">8 with a shared prefix</text>
+<rect x="250" y="296" width="169.4" height="17" rx="4" fill="#6e7681"/><text x="427.4" y="309" fill="#f0f6fc" font-size="13">49.3</text>
+<rect x="250" y="317" width="255.6" height="17" rx="4" fill="#f0883e"/><text x="513.6" y="330" fill="#f0f6fc" font-size="13">74.3</text>
+<text x="832" y="320" text-anchor="end" fill="#7ee787" font-size="17" font-weight="600">1.5x</text>
+</svg>
