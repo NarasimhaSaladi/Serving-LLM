@@ -3,7 +3,7 @@
 A compact LLM inference engine in PyTorch, with continuous batching, a paged KV cache, radix prefix caching and an OpenAI-compatible API. It runs on CPU or a single NVIDIA GPU.
 
 - **Correct:** greedy output matches Hugging Face Transformers token for token in the parity tests for Llama, Qwen2.5 and Qwen3 (CPU, FP32).
-- **Measured:** GPU throughput on equal-length batches of 4 doubled from 47 to 94 tokens/s after profiling. [See the results](#performance).
+- **Measured:** 1.6x the throughput of Hugging Face `generate` with static batching on a 16-request queue, with identical output. [See the results](#performance).
 - **Readable:** plain PyTorch, with no custom CUDA kernels. Transformers is used only for tests and benchmarks.
 
 The scheduler, KV cache and model structure are ported from [mini-sglang](https://github.com/sgl-project/mini-sglang) and adapted to run on plain PyTorch operators. See [Acknowledgements](#acknowledgements).
@@ -21,7 +21,20 @@ The scheduler, KV cache and model structure are ported from [mini-sglang](https:
 
 ## Performance
 
-Qwen3-0.6B, FP32, greedy decoding, on an RTX 3050 Laptop GPU (4 GB). Figures are output tokens per second including prefill, with no reused prefixes. Each is the median of five timed runs.
+Qwen3-0.6B, FP32, greedy decoding, on an RTX 3050 Laptop GPU (4 GB), with at most 4 requests at once. Figures are output tokens per second including prefill, as the median of 12 timed runs over four rounds.
+
+| Workload | Hugging Face | Serving-LLM | Speedup | Range over 4 rounds |
+|---|---:|---:|---:|---:|
+| 16 queued requests, 24-101 in, 16-128 out | 48.1 | **77.8** | 1.6x | 1.6x to 2.1x |
+| 4 requests, 24/47/64/101 in, 32 out | 60.9 | **92.7** | 1.5x | 1.3x to 1.8x |
+| 4 requests, 64 in, 64 out | 71.0 | **113.5** | 1.6x | 1.2x to 1.8x |
+| 8 requests sharing a 512-token prefix, 32 out | 49.3 | **74.3** | 1.5x | 1.5x to 1.6x |
+
+Output was identical to Hugging Face on every request. Hugging Face runs static batches of 4 in arrival order with left padding and SDPA attention. Its own continuous batching was not tested, and there is no comparison with vLLM or SGLang. Laptop clocks were not controlled, so the range matters as much as the median.
+
+### Earlier profiling work
+
+These figures compare the engine with its own first version and predate batched mixed-length decode. Each is the median of five timed runs.
 
 | Workload | Before | After | Hugging Face `generate` |
 |---|---:|---:|---:|

@@ -15,6 +15,30 @@ including unchanged exact CPU FP32 greedy parity for all three families.
 Both runs reported one FastAPI telemetry deprecation warning. The EOS fallback
 was added after timing; the fixed-length workloads explicitly ignore EOS.
 
+## Comparison with Hugging Face `generate`
+
+Median output tokens/s per round (three timed runs after two warmups), HF / engine:
+
+|Workload|Round 1|Round 2|Round 3|Round 4|
+|---|---|---|---|---|
+|16 queued requests, 24-101 in, 16-128 out|34.8 / 67.6|48.5 / 76.4|45.8 / 94.2|49.4 / 78.6|
+|4 requests, 24/47/64/101 in, 32 out|54.5 / 96.2|61.2 / 78.1|60.6 / 91.0|73.4 / 106.4|
+|4 requests, 64 in, 64 out|62.7 / 104.0|71.9 / 83.6|70.7 / 125.9|81.3 / 121.4|
+|8 requests sharing a 512-token prefix, 32 out|43.8 / 70.6|44.9 / 68.6|50.7 / 80.3|50.1 / 75.6|
+
+Rounds 1-2 ran the engine first, rounds 3-4 HF first, each in its own process. Other light
+work (builds, git) overlapped rounds 3-4. All outputs were identical in every round.
+The four workloads were fixed before any result was seen. An earlier engine version lost to
+HF on some of them; batched mixed-length decode, shared RoPE values and PyTorch's built-in
+RMSNorm were then added. The only benchmark change was a smaller KV pool to fit 4 GB.
+Raw data, including output tokens: [vs_hf.json](vs_hf.json). The JSON records the commit
+checked out at run time: rounds 1-2 ran the same engine code before it was committed as `46eb3d5`.
+
+```powershell
+& $py -m benchmarks.vs_hf $model models\engine.json --backend engine --runs 3
+& $py -m benchmarks.vs_hf $model models\hf.json --backend hf --runs 3
+```
+
 ## Qwen3-0.6B, FP32, 64 input / 16 generated tokens, greedy
 
 Two untimed warmups then five timed runs per cell. Medians; throughput includes
