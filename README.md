@@ -8,17 +8,15 @@ A from-scratch CPU + GPU inference engine in Python/PyTorch.
 
 serving-llm is a from-scratch LLM inference engine — not a wrapper around `transformers`, `vLLM`, or `llama.cpp`. It implements:
 
-- **The transformer forward pass** (RMSNorm, RoPE, GQA attention, SwiGLU, MoE) in raw PyTorch CPU ops.
+- **Dense transformer forward passes** (RMSNorm, RoPE, GQA attention, SwiGLU) in PyTorch.
 - **The serving orchestrator** ported from [mini-sglang](https://github.com/sgl-project/mini-sglang): paged KV cache, continuous batching, chunked prefill, radix prefix cache, overlap scheduling.
-- **Speculative decoding** (draft model + target verify).
-- **An OpenAI-compatible HTTP server** with streaming + tool calls.
-- **An MCP tool-use runtime** with permission rules.
+- **An OpenAI-compatible HTTP server** with streaming and tool-call detection, not tool execution.
 
-The orchestrator is a port of mini-sglang's teaching reference. The compute is written from scratch using `torch.matmul`, `torch.nn.functional.scaled_dot_product_attention`, `torch.nn.functional.rms_norm`, and `torch.bmm` — no FlashInfer, no FlashAttention, no Triton, no CUDA. Because the compute path is PyTorch ops (not custom kernels), it dispatches per-tensor-device: the same code runs on CPU (BLAS via MKL/OpenBLAS) or a single GPU (cuBLAS + FlashAttention via SDPA) — switch with `--device cuda`.
+The orchestrator is a port of mini-sglang's teaching reference. Compute uses PyTorch linear algebra, explicit RMSNorm and scaled dot-product attention (SDPA). PyTorch chooses the available attention kernel; there are no custom CUDA or Triton kernels. Speculative decoding, MoE and an MCP runtime are **not implemented**.
 
 ## Why
 
-Most "I built an LLM engine" projects wrap `llama.cpp` or `transformers`. serving-llm is built to demonstrate the systems engineering of inference: paged memory, batching, scheduling, prefix reuse, and speculative decoding — on a kitchen (CPU + PyTorch) that runs anywhere.
+This engine demonstrates paged memory, batching, scheduling and prefix reuse on CPU and single-GPU systems.
 
 ## Architecture
 
@@ -38,11 +36,10 @@ Clients (curl, OpenAI python client, CLI)
        model · sampler · KV pool · attention backend
                        │
                        ▼
-                PyTorch CPU ops
+                  PyTorch ops
                        │
                        ▼
-                       CPU
-       (BLAS via MKL/OpenBLAS, multi-threaded)
+               CPU or single GPU
 ```
 
 ## Quick start (Phase 2)
@@ -60,9 +57,9 @@ serving-llm list
 # Run the forward pass (P2 demo)
 python -c "
 from serving_llm.engine import Engine, EngineConfig
-import os
+import os, torch
 p = os.path.expanduser('~/.cache/huggingface/models_flat/TinyLlama__TinyLlama-1.1B-Chat-v1.0')
-eng = Engine(EngineConfig(model_path=p, dtype='float32'))
+eng = Engine(EngineConfig(model_path=p, dtype=torch.float32))
 out = eng.generate(['Hello'], max_new_tokens=8)
 print(eng.tokenizer.decode(out[0]))
 "
@@ -135,7 +132,7 @@ logic, which is more robust than `model_type` for fine-tunes and merges.
 ## GPU support (single-GPU, Tier 1)
 
 ```bash
-# Generate on a single GPU (cuBLAS + FlashAttention via PyTorch SDPA).
+# Generate on a single GPU (cuBLAS + PyTorch SDPA).
 serving-llm generate TinyLlama/TinyLlama-1.1B-Chat-v1.0 --prompt "The capital of France is" --max-new-tokens 16 --dtype float16 --device cuda
 
 # Serve on GPU.
@@ -146,10 +143,13 @@ serving-llm bench TinyLlama/TinyLlama-1.1B-Chat-v1.0 --device cuda --dtype float
 ```
 
 `--device` accepts any string `torch.device()` parses: `cpu` (default), `cuda`,
-`cuda:0`, `mps` (experimental, untested). The compute path (`torch.matmul`,
-`F.scaled_dot_product_attention`, `F.rms_norm`, `torch.bmm`) is PyTorch ops that
-dispatch per-tensor-device — SDPA auto-uses FlashAttention/efficient kernels on
-CUDA — so single-GPU support is **tensor placement work**, not kernel rewriting:
+`cuda:0`, `mps` (experimental, untested). On CUDA, equal-length fresh prefills
+and equal-length decode requests use batched SDPA. Decode groups query heads
+sharing the same KV head without expanding the KV tensors. Ragged batches and
+multi-token partial prefix hits retain the per-request path. Slice bounds stay
+on the CPU to avoid reading CUDA scalars in the attention loop.
+
+See [GPU measurements and reproduction instructions](benchmarks/README.md).
 
 - `EngineConfig.device` field propagates to the KV pool, page table, token pool,
   sampler, and attention metadata (all already `self.device`-aware).
@@ -188,11 +188,9 @@ Engine or models.
 | P13 | pending | MCP runtime (subprocess stdio, permission rules) |
 | P14 | pending | Speculative decoding + benchmarks + resume docs |
 
-See `docs/architecture.md` (P14) and the plan at `~/.claude/plans/so-now-plan-completley-sprightly-bentley.md` for the full design.
-
 ## Supported models (after P9)
 
-| Family | Example | Parity |
+| Family | Example | Greedy parity (CPU FP32) |
 |---|---|---|
 | Llama 2/3, TinyLlama | `TinyLlama/TinyLlama-1.1B-Chat-v1.0` | ✅ vs transformers |
 | Qwen2 / Qwen2.5 | `Qwen/Qwen2.5-0.5B` | ✅ vs transformers |
