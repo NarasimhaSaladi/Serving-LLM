@@ -36,7 +36,7 @@ Equal-length requests use 64 prompt and 16 output tokens. Mixed-length requests 
 1. **Fewer GPU-to-CPU synchronizations.** Attention slice offsets were stored on the GPU, so every layer waited to read them back. Keeping them on the host cut scalar reads from 10,840 to 88 in a profiled batch.
 2. **Batched attention.** Equal-length requests now share one attention call per layer. During decode, query heads are grouped by KV head, which avoids expanding the KV tensors.
 
-Mixed-length requests gain less because they still run attention one request at a time. These are small-model results on a laptop GPU with short prompts, and they have not been compared with vLLM or SGLang. The [benchmark notes](benchmarks/README.md) have the method, reruns, raw data and exact commands.
+Mixed-length requests gained less in this test because they still ran attention one request at a time. Decode for them has since been batched, and the table predates that change. These are small-model results on a laptop GPU with short prompts, and they have not been compared with vLLM or SGLang. The [benchmark notes](benchmarks/README.md) have the method, reruns, raw data and exact commands.
 
 ## Quick start
 
@@ -135,11 +135,11 @@ The suite covers Hugging Face parity, scheduling, prefix caching, sampling, the 
 ## Limitations
 
 - Single GPU only, with no tensor parallelism.
-- Mixed-length batches use per-request attention.
+- Mixed-length batches share one attention call during decode on CUDA; their prefill still runs per request.
 - No quantization, speculative decoding, mixture-of-experts or custom GPU kernels.
 - Tool calls are detected and returned, not executed.
 
-**Next:** batched attention for mixed-length requests, then speculative decoding.
+**Next:** batched prefill for mixed-length requests, then speculative decoding.
 
 ## Acknowledgements
 
